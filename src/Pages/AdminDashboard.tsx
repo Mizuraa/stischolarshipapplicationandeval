@@ -2,7 +2,22 @@ import { useEffect, useState } from "react";
 import { supabase } from "../lib/supabase";
 
 export default function AdminDashboard() {
-  const [applications, setApplications] = useState<any[]>([]);
+  const [applications, setApplications] = useState<
+    Array<{
+      id: string;
+      status: string;
+      form_data: {
+        selectedProgram?: string;
+        enrolledProgram?: string;
+      };
+      created_at: string;
+      student_info?: Array<{
+        student_name?: string;
+        student_email?: string;
+        program?: string;
+      }>;
+    }>
+  >([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -10,21 +25,21 @@ export default function AdminDashboard() {
       setLoading(true);
       // Lean column selection for performance optimization
       const { data, error } = await supabase
-        .from("Application")
+        .from("application")
         .select(
           `
           id,
-          Status,
-          Form_Data,
-          Created_at,
-          STUDENT_INFO (
-            Student_Name,
-            Student_Email,
-            Program
+          status,
+          form_data,
+          created_at,
+          student_info (
+            student_name,
+            student_email,
+            program
           )
         `,
         )
-        .order("Created_at", { ascending: false });
+        .order("created_at", { ascending: false });
 
       if (!error) {
         setApplications(data || []);
@@ -36,8 +51,8 @@ export default function AdminDashboard() {
 
   const updateStatus = async (appId: string, newStatus: string) => {
     const { error } = await supabase
-      .from("Application")
-      .update({ Status: newStatus, Updated_at: new Date().toISOString() })
+      .from("application")
+      .update({ status: newStatus, updated_at: new Date().toISOString() })
       .eq("id", appId);
 
     if (error) {
@@ -45,7 +60,7 @@ export default function AdminDashboard() {
     } else {
       setApplications((prev) =>
         prev.map((app) =>
-          app.id === appId ? { ...app, Status: newStatus } : app,
+          app.id === appId ? { ...app, status: newStatus } : app,
         ),
       );
     }
@@ -91,53 +106,53 @@ export default function AdminDashboard() {
                 </tr>
               ) : (
                 applications.map((app) => {
-                  const student = app.STUDENT_INFO || {};
-                  const formData = app.Form_Data || {};
+                  const student = app.student_info?.[0] || {};
+                  const formData = app.form_data || {};
                   return (
                     <tr key={app.id} className="hover:bg-slate-50/50">
                       <td className="p-4 font-semibold text-slate-900">
-                        {student.Student_Name || "Applicant"}
+                        {student.student_name || "Applicant"}
                         <div className="text-[11px] font-normal text-slate-500">
-                          {student.Student_Email}
+                          {student.student_email}
                         </div>
                       </td>
                       <td className="p-4 text-slate-700">
-                        {student.Program || formData.enrolledProgram || "N/A"}
+                        {student.program || formData.enrolledProgram || "N/A"}
                       </td>
                       <td className="p-4">
                         <span className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-blue-50 text-blue-700">
-                          {app.Status.replace(/_/g, " ")}
+                          {app.status.replace(/_/g, " ").replace(/filter/i, "Filter")}
                         </span>
                       </td>
                       <td className="p-4 text-right space-x-2">
-                        {app.Status === "pending_ai_check" && (
+                        {app.status === "Pending Filter" && (
                           <button
-                            onClick={() => updateStatus(app.id, "under_review")}
+                            onClick={() => updateStatus(app.id, "Under Review")}
                             className="bg-amber-600 text-white px-3 py-1.5 rounded-lg cursor-pointer"
                           >
-                            Pass AI &rarr; Review
+                            Start Review
                           </button>
                         )}
-                        {app.Status === "under_review" && (
+                        {app.status === "Under Review" && (
                           <button
                             onClick={() =>
-                              updateStatus(app.id, "pending_validation")
+                              updateStatus(app.id, "Pending Validation")
                             }
                             className="bg-blue-600 text-white px-3 py-1.5 rounded-lg cursor-pointer"
                           >
-                            Verify &rarr; Validate
+                            Send to Validation
                           </button>
                         )}
-                        {app.Status === "pending_validation" && (
+                        {app.status === "Pending Validation" && (
                           <>
                             <button
-                              onClick={() => updateStatus(app.id, "approved")}
+                              onClick={() => updateStatus(app.id, "Approved")}
                               className="bg-green-600 text-white px-3 py-1.5 rounded-lg cursor-pointer"
                             >
                               Approve
                             </button>
                             <button
-                              onClick={() => updateStatus(app.id, "declined")}
+                              onClick={() => updateStatus(app.id, "Declined")}
                               className="bg-red-600 text-white px-3 py-1.5 rounded-lg cursor-pointer"
                             >
                               Decline

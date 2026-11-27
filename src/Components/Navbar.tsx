@@ -53,7 +53,7 @@ export default function Navbar() {
         <Link
           to="/tracker"
           onClick={handleLogoClick}
-          className="hover:text-yellow-300 transition-colors font-bold text-yellow-300"
+          className="hover:text-yellow-300 transition-colors font-bold"
         >
           Track Your Application
         </Link>

@@ -2,7 +2,6 @@ import { Link, useLocation } from "react-router-dom";
 
 export default function Breadcrumbs() {
   const location = useLocation();
-  let currentLink = "";
   const crumbs = location.pathname.split("/").filter((crumb) => crumb !== "");
 
   // Hide breadcrumbs if we are strictly on the home page root
@@ -38,7 +37,7 @@ export default function Breadcrumbs() {
         </li>
 
         {crumbs.map((crumb, index) => {
-          currentLink += `/${crumb}`;
+          const currentLink = `/${crumbs.slice(0, index + 1).join("/")}`;
           const isLast = index === crumbs.length - 1;
           const formattedCrumb = crumb.replace(/-/g, " ");
 

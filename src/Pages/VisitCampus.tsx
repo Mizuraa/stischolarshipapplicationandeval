@@ -19,7 +19,7 @@ export default function VisitCampus() {
               Ortigas Avenue Extension, Cainta, Rizal, Philippines
             </p>
             <div className="bg-slate-100 rounded-xl h-40 flex items-center justify-center text-slate-400 text-sm mb-4">
-              [Campus Map Preview]
+              
             </div>
           </div>
           <a

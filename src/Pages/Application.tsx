@@ -167,6 +167,9 @@ export default function Application() {
         scholarshipHistory: applicantType === "old" ? scholarshipHistory : [],
         formData: { ...formData, gradeUrl },
       };
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
       // Upsert student info
       await supabase.from("student_info").upsert(
@@ -190,6 +193,7 @@ export default function Application() {
           student_number: formData.studentNumber,
           status: "Pending Filter",
           form_data: payloadData,
+          ...(user ? { student_id: user.id } : {}),
           updated_at: new Date().toISOString(),
         },
         { onConflict: "student_number" },
@@ -198,8 +202,10 @@ export default function Application() {
       if (appError) throw appError;
 
       setSubmittedSuccessfully(true);
-    } catch (err: any) {
-      alert("Error submitting application: " + (err.message || err));
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "An unexpected error occurred.";
+      alert("Error submitting application: " + message);
     } finally {
       setLoading(false);
     }

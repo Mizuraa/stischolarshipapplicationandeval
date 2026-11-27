@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+
 interface TrackerProps {
   applicantType?: "new" | "old";
   setApplicantType?: (type: "new" | "old") => void;
@@ -36,7 +38,7 @@ export default function Tracker({
             documents.
           </p>
           <div className="inline-flex items-center gap-2 text-xs font-bold bg-blue-900 text-white px-4 py-2 rounded-lg shadow-sm">
-            Start a new application &rarr;
+            <Link to="/Application">I'm a new Student &rarr;</Link>
           </div>
         </div>
 
@@ -60,7 +62,7 @@ export default function Tracker({
             complete renewal requirements, and view scholarship history.
           </p>
           <div className="inline-flex items-center gap-2 text-xs font-bold bg-blue-900 text-white px-4 py-2 rounded-lg shadow-sm">
-            Continue student inquiry &rarr;
+            <Link to="/Application">Continue student inquiry &rarr;</Link>
           </div>
         </div>
       </div>
