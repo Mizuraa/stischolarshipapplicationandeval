@@ -3,6 +3,25 @@ import { useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import Tracker from "../Components/Tracker";
 
+type ParsedSubject = {
+  name: string;
+  grade: number;
+  units?: number;
+};
+
+type GradeParseState =
+  | { status: "idle" }
+  | { status: "processing" }
+  | { status: "done"; subjects: ParsedSubject[]; term?: string }
+  | { status: "failed"; message: string };
+
+const ALLOWED_GRADE_MIME = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "application/pdf",
+];
+
 export default function Application() {
   const navigate = useNavigate();
   const [applicantType, setApplicantType] = useState<"new" | "old">("new");
@@ -16,6 +35,9 @@ export default function Application() {
   const [loading, setLoading] = useState(false);
   const [lookupMessage, setLookupMessage] = useState<string>("");
   const [submittedSuccessfully, setSubmittedSuccessfully] = useState(false);
+  const [gradeParseState, setGradeParseState] = useState<GradeParseState>({
+    status: "idle",
+  });
 
   // Scholarship history for old/returning students
   const [scholarshipHistory, setScholarshipHistory] = useState<
@@ -129,7 +151,54 @@ export default function Application() {
       e.target.value = "";
       return;
     }
+
+    const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const allowedExtension = ["png", "jpg", "jpeg", "webp", "pdf"].includes(
+      extension,
+    );
+    if (!ALLOWED_GRADE_MIME.includes(file.type) && !allowedExtension) {
+      alert("Please upload a PNG, JPG, WEBP, or PDF grade report.");
+      e.target.value = "";
+      return;
+    }
+
     setFile(file);
+  };
+
+  const parseGradeReport = async (studentNumber: string) => {
+    setGradeParseState({ status: "processing" });
+
+    try {
+      const { data, error } = await supabase.functions.invoke("parse-grade", {
+        body: { studentNumber },
+      });
+      if (error) throw error;
+
+      const subjects: ParsedSubject[] = Array.isArray(data?.subjects)
+        ? data.subjects
+        : [];
+
+      if (!data?.ok || subjects.length === 0) {
+        setGradeParseState({
+          status: "failed",
+          message:
+            data?.error || "No readable grades found in the uploaded file.",
+        });
+        return;
+      }
+
+      setGradeParseState({
+        status: "done",
+        subjects,
+        term: typeof data.term === "string" ? data.term : undefined,
+      });
+    } catch (err) {
+      setGradeParseState({
+        status: "failed",
+        message:
+          err instanceof Error ? err.message : "Grade extraction failed.",
+      });
+    }
   };
 
   const handleFormSubmit = async (e: React.FormEvent) => {
@@ -142,19 +211,33 @@ export default function Application() {
     setLoading(true);
 
     try {
-      let gradeUrl = "";
+      let gradePath = "";
 
       if (gradeFile) {
-        const fileExt = gradeFile.name.split(".").pop();
-        const fileName = `${formData.studentNumber}/Grades_${Date.now()}.${fileExt}`;
-        const { error } = await supabase.storage
+        const safeStudentNumber = formData.studentNumber
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]/g, "_");
+        const fileExt =
+          (gradeFile.name.split(".").pop() || "png").toLowerCase();
+        const fileName = `${safeStudentNumber}/Grades_${Date.now()}.${fileExt}`;
+        const contentType =
+          gradeFile.type ||
+          (fileExt === "pdf"
+            ? "application/pdf"
+            : `image/${fileExt === "jpg" ? "jpeg" : fileExt}`);
+
+        const { error: uploadError } = await supabase.storage
           .from("scholarship-docs")
-          .upload(fileName, gradeFile, { upsert: true });
-        if (error) throw error;
-        const { data } = supabase.storage
-          .from("scholarship-docs")
-          .getPublicUrl(fileName);
-        gradeUrl = data.publicUrl;
+          .upload(fileName, gradeFile, {
+            upsert: false,
+            contentType,
+          });
+
+        if (uploadError) {
+          throw new Error(`Grade upload failed: ${uploadError.message}`);
+        }
+
+        gradePath = fileName;
       }
 
       const payloadData = {
@@ -165,27 +248,32 @@ export default function Application() {
         term,
         academicYear,
         scholarshipHistory: applicantType === "old" ? scholarshipHistory : [],
-        formData: { ...formData, gradeUrl },
+        formData: { ...formData, gradePath },
       };
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
 
       // Upsert student info
-      await supabase.from("student_info").upsert(
-        {
-          student_number: formData.studentNumber,
-          student_name:
-            `${formData.firstName} ${formData.middleName} ${formData.lastName}`
-              .replace(/\s+/g, " ")
-              .trim(),
-          student_email: formData.email,
-          program: enrolledProgram,
-          contact_number: formData.contactNumber,
-          address: formData.permanentAddress,
-        },
-        { onConflict: "student_number" },
-      );
+      const { error: studentInfoError } = await supabase
+        .from("student_info")
+        .upsert(
+          {
+            student_number: formData.studentNumber,
+            student_name:
+              `${formData.firstName} ${formData.middleName} ${formData.lastName}`
+                .replace(/\s+/g, " ")
+                .trim(),
+            student_email: formData.email,
+            program: enrolledProgram,
+            contact_number: formData.contactNumber,
+            address: formData.permanentAddress,
+          },
+          { onConflict: "student_number" },
+        );
+
+      if (studentInfoError) {
+        throw new Error(
+          `Student record save failed: ${studentInfoError.message}`,
+        );
+      }
 
       // Insert/Upsert application into evaluation pipeline
       const { error: appError } = await supabase.from("application").upsert(
@@ -193,19 +281,24 @@ export default function Application() {
           student_number: formData.studentNumber,
           status: "Pending Filter",
           form_data: payloadData,
-          ...(user ? { student_id: user.id } : {}),
           updated_at: new Date().toISOString(),
         },
         { onConflict: "student_number" },
       );
 
-      if (appError) throw appError;
+      if (appError) {
+        throw new Error(`Application save failed: ${appError.message}`);
+      }
 
       setSubmittedSuccessfully(true);
+
+      if (gradePath && import.meta.env.VITE_GRADE_PARSING !== "off") {
+        void parseGradeReport(formData.studentNumber);
+      }
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : "An unexpected error occurred.";
-      alert("Error submitting application: " + message);
+      alert("Submission failed: " + message);
     } finally {
       setLoading(false);
     }
@@ -226,6 +319,47 @@ export default function Application() {
             successfully. It is now queued for automated requirement filtering,
             checker review, and validator approval.
           </p>
+
+          {gradeParseState.status === "processing" && (
+            <p className="text-xs font-medium text-blue-700">
+              Extracting grades from your uploaded report...
+            </p>
+          )}
+
+          {gradeParseState.status === "done" && (
+            <div className="text-left bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs">
+              <p className="font-bold text-slate-900 mb-2">
+                Grades extracted from your report
+              </p>
+              <ul className="space-y-1">
+                {gradeParseState.subjects.map((subject, index) => (
+                  <li
+                    key={`${subject.name}-${index}`}
+                    className="flex justify-between gap-4"
+                  >
+                    <span className="text-slate-700">{subject.name}</span>
+                    <span className="font-semibold text-slate-900">
+                      {subject.grade}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {gradeParseState.term && (
+                <p className="text-slate-500 mt-2">{gradeParseState.term}</p>
+              )}
+            </div>
+          )}
+
+          {gradeParseState.status === "failed" && (
+            <div className="text-left text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
+              Your file was saved, but we could not read the grades
+              automatically. An admin will review the uploaded document.
+              <span className="block text-[10px] text-amber-600 mt-1">
+                {gradeParseState.message}
+              </span>
+            </div>
+          )}
+
           <div className="pt-4 flex items-center justify-center gap-3">
             <button
               onClick={() => navigate("/tracker")}
