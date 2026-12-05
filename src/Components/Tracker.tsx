@@ -24,7 +24,7 @@ export default function Tracker({
           onClick={() => setApplicantType("new")}
           className={`p-6 rounded-xl border-2 cursor-pointer transition ${
             applicantType === "new"
-              ? "border-blue-900 bg-blue-50/40 shadow-sm"
+              ? "border-blue-100 bg-blue-50/40 shadow-sm hover:border-blue-900"
               : "border-slate-200 bg-white hover:border-slate-300"
           }`}
         >
@@ -48,7 +48,7 @@ export default function Tracker({
           className={`p-6 rounded-xl border-2 cursor-pointer transition ${
             applicantType === "old"
               ? "border-blue-900 bg-blue-50/40 shadow-sm"
-              : "border-slate-200 bg-white hover:border-slate-300"
+              : "border-slate-200 bg-white hover:border-blue-900"
           }`}
         >
           <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded uppercase">
