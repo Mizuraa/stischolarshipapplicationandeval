@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 
-type StaffRole = "Checker" | "Validator" | "Admin";
+type StaffRole = "Checker" | "Validator";
 
 type ParsedSubject = {
   name: string;
@@ -106,13 +106,7 @@ export default function AdminDashboard() {
       .maybeSingle();
 
     const rawRole = (adminRow?.role ?? "").toLowerCase();
-    if (rawRole === "validator") {
-      setActiveRole("Validator");
-    } else if (rawRole === "admin") {
-      setActiveRole("Admin");
-    } else {
-      setActiveRole("Checker");
-    }
+    setActiveRole(rawRole === "validator" ? "Validator" : "Checker");
   }, []);
 
   const fetchApplications = useCallback(async () => {
@@ -386,21 +380,8 @@ export default function AdminDashboard() {
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <span className="px-3 py-1 rounded-full bg-blue-100 text-blue-900 font-bold">
-            Active Role: {activeRole}
+            Role: {activeRole}
           </span>
-
-          <label className="flex items-center gap-1.5 font-semibold text-slate-700">
-            <span>Role View:</span>
-            <select
-              value={activeRole}
-              onChange={(e) => setActiveRole(e.target.value as StaffRole)}
-              className="border border-slate-300 rounded px-2.5 py-1.5 bg-white font-medium"
-            >
-              <option value="Checker">Checker</option>
-              <option value="Validator">Validator</option>
-              <option value="Admin">Admin</option>
-            </select>
-          </label>
 
           <div className="inline-flex rounded border border-slate-300 overflow-hidden bg-white">
             <button
@@ -704,7 +685,7 @@ export default function AdminDashboard() {
                     </div>
 
                     <div className="md:col-span-7 flex flex-wrap items-center justify-end gap-2">
-                      {(activeRole === "Checker" || activeRole === "Admin") && (
+                      {activeRole === "Checker" && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -717,8 +698,7 @@ export default function AdminDashboard() {
                         </button>
                       )}
 
-                      {(activeRole === "Validator" ||
-                        activeRole === "Admin") && (
+                      {activeRole === "Validator" && (
                         <button
                           type="button"
                           disabled={isBusy}
