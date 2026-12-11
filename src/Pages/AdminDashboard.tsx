@@ -58,9 +58,49 @@ function isSubjectFlagged(
   grade: number,
   allSubjects: ParsedSubject[],
 ): boolean {
-  const maxGrade = Math.max(...allSubjects.map((s) => Number(s.grade) || 0));
+  const numericGrade = Number(grade);
+  if (Number.isNaN(numericGrade)) return true;
+
+  const maxGrade = Math.max(
+    ...allSubjects.map((s) => {
+      const n = Number(s.grade);
+      return Number.isNaN(n) ? 0 : n;
+    }),
+  );
   const isFivePointScale = maxGrade <= 5.0;
-  return isFivePointScale ? grade >= 2.5 : grade < 75;
+  return isFivePointScale ? numericGrade > 2.5 : numericGrade < 75;
+}
+
+function evaluateGradeRequirements(subjects: ParsedSubject[]): {
+  status: "meets" | "below" | "unavailable";
+  label: string;
+  flaggedCount: number;
+} {
+  if (!subjects || subjects.length === 0) {
+    return {
+      status: "unavailable",
+      label: "No Parsed Grades",
+      flaggedCount: 0,
+    };
+  }
+
+  const flaggedCount = subjects.filter((subj) =>
+    isSubjectFlagged(Number(subj.grade), subjects),
+  ).length;
+
+  if (flaggedCount > 0) {
+    return {
+      status: "below",
+      label: `Below Grade Threshold (${flaggedCount} flagged)`,
+      flaggedCount,
+    };
+  }
+
+  return {
+    status: "meets",
+    label: "Meets Grade Requirements",
+    flaggedCount: 0,
+  };
 }
 
 export default function AdminDashboard() {
@@ -76,13 +116,16 @@ export default function AdminDashboard() {
   const [actionMsg, setActionMsg] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
 
-  // Archive view & filter state
+  // Archive, requirement & filter state
   const [archiveView, setArchiveView] = useState<"active" | "archived">(
     "active",
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [programFilter, setProgramFilter] = useState("ALL");
+  const [requirementFilter, setRequirementFilter] = useState<
+    "ALL" | "meets" | "below" | "unavailable"
+  >("ALL");
 
   const [rejectionReasons, setRejectionReasons] = useState<
     Record<string, string>
@@ -177,6 +220,14 @@ export default function AdminDashboard() {
         return false;
       }
 
+      if (requirementFilter !== "ALL") {
+        const subjects = gradeReportsByAppId[row.id]?.parsed?.subjects ?? [];
+        const evalResult = evaluateGradeRequirements(subjects);
+        if (evalResult.status !== requirementFilter) {
+          return false;
+        }
+      }
+
       if (!q) return true;
 
       const fullName = [
@@ -195,7 +246,14 @@ export default function AdminDashboard() {
         studentNum.includes(q) || fullName.includes(q) || email.includes(q)
       );
     });
-  }, [scopedByArchive, searchQuery, statusFilter, programFilter]);
+  }, [
+    scopedByArchive,
+    searchQuery,
+    statusFilter,
+    programFilter,
+    requirementFilter,
+    gradeReportsByAppId,
+  ]);
 
   const handleSignOut = async () => {
     await supabase.auth.signOut();
@@ -441,7 +499,7 @@ export default function AdminDashboard() {
       {/* Search & Filter Controls + Applications Queue */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
-          <div className="md:col-span-6">
+          <div className="md:col-span-4">
             <label className="block font-semibold text-slate-700 mb-1">
               Search Student Number, Name, or Email
             </label>
@@ -455,6 +513,26 @@ export default function AdminDashboard() {
           </div>
 
           <div className="md:col-span-3">
+            <label className="block font-semibold text-slate-700 mb-1">
+              Grade Requirement
+            </label>
+            <select
+              value={requirementFilter}
+              onChange={(e) =>
+                setRequirementFilter(
+                  e.target.value as "ALL" | "meets" | "below" | "unavailable",
+                )
+              }
+              className="w-full border border-slate-300 rounded px-3 py-2 bg-white font-medium"
+            >
+              <option value="ALL">All Grade Results</option>
+              <option value="meets">Meets Grade Requirements</option>
+              <option value="below">Below Grade Threshold</option>
+              <option value="unavailable">No Parsed Grades</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
             <label className="block font-semibold text-slate-700 mb-1">
               Pipeline Status
             </label>
@@ -500,13 +578,15 @@ export default function AdminDashboard() {
           </h2>
           {(searchQuery ||
             statusFilter !== "ALL" ||
-            programFilter !== "ALL") && (
+            programFilter !== "ALL" ||
+            requirementFilter !== "ALL") && (
             <button
               type="button"
               onClick={() => {
                 setSearchQuery("");
                 setStatusFilter("ALL");
                 setProgramFilter("ALL");
+                setRequirementFilter("ALL");
               }}
               className="text-xs text-blue-700 hover:underline font-semibold cursor-pointer"
             >
@@ -546,6 +626,7 @@ export default function AdminDashboard() {
 
               const gradeReport = gradeReportsByAppId[row.id];
               const parsedSubjects = gradeReport?.parsed?.subjects ?? [];
+              const gradeEvaluation = evaluateGradeRequirements(parsedSubjects);
               const isBusy = busyId === row.id;
               const isConfirmingDelete = confirmDeleteId === row.id;
 
@@ -572,7 +653,18 @@ export default function AdminDashboard() {
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                          gradeEvaluation.status === "meets"
+                            ? "bg-emerald-100 text-emerald-900"
+                            : gradeEvaluation.status === "below"
+                              ? "bg-red-100 text-red-900"
+                              : "bg-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {gradeEvaluation.label}
+                      </span>
                       {row.archived_at && (
                         <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900">
                           Archived
@@ -584,77 +676,78 @@ export default function AdminDashboard() {
                     </div>
                   </div>
 
-                  {/* Supporting Documents Viewer */}
-                  <div className="bg-white border border-slate-200 rounded p-3 space-y-2">
-                    <span className="block text-[11px] font-bold text-slate-700 uppercase">
-                      Uploaded Documents
-                    </span>
-                    <div className="flex flex-wrap gap-2">
-                      {gradePath ? (
-                        <button
-                          type="button"
-                          disabled={openingDocPath === gradePath}
-                          onClick={() => void handleOpenDocument(gradePath)}
-                          className="bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-semibold text-[11px] px-3 py-1 rounded transition cursor-pointer"
-                        >
-                          {openingDocPath === gradePath
-                            ? "Opening..."
-                            : "View Grade Report ↗"}
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-red-600 font-semibold">
-                          No Grade Report uploaded
-                        </span>
-                      )}
+                  {/* Inline Grades & Requirement Check Panel */}
+                  <div className="bg-white border border-slate-200 rounded p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-700 uppercase">
+                        Grades &amp; Requirement Status
+                        {parsedSubjects.length > 0
+                          ? ` (${parsedSubjects.length} subjects)`
+                          : ""}
+                      </span>
 
-                      {extraDocs.map(([key, path]) => (
-                        <button
-                          key={key}
-                          type="button"
-                          disabled={openingDocPath === path}
-                          onClick={() => void handleOpenDocument(path)}
-                          className="bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold text-[11px] px-3 py-1 rounded transition cursor-pointer"
-                        >
-                          {openingDocPath === path
-                            ? "Opening..."
-                            : `View ${DOC_LABELS[key] ?? key} ↗`}
-                        </button>
-                      ))}
+                      <div className="flex flex-wrap gap-2">
+                        {gradePath ? (
+                          <button
+                            type="button"
+                            disabled={openingDocPath === gradePath}
+                            onClick={() => void handleOpenDocument(gradePath)}
+                            className="bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-semibold text-[11px] px-2.5 py-1 rounded transition cursor-pointer"
+                          >
+                            {openingDocPath === gradePath
+                              ? "Opening..."
+                              : "View Grade Report ↗"}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-red-600 font-semibold">
+                            No Grade Report uploaded
+                          </span>
+                        )}
+
+                        {extraDocs.map(([key, path]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            disabled={openingDocPath === path}
+                            onClick={() => void handleOpenDocument(path)}
+                            className="bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold text-[11px] px-2.5 py-1 rounded transition cursor-pointer"
+                          >
+                            {openingDocPath === path
+                              ? "Opening..."
+                              : `View ${DOC_LABELS[key] ?? key} ↗`}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
-                    {gradeReport?.status === "parsed" &&
-                      parsedSubjects.length > 0 && (
-                        <div className="pt-2 border-t border-slate-100">
-                          <span className="text-[11px] font-semibold text-slate-600 block mb-1">
-                            AI Extracted Grades ({parsedSubjects.length}{" "}
-                            subjects):
-                          </span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {parsedSubjects.map((subj, i) => {
-                              const flagged = isSubjectFlagged(
-                                Number(subj.grade),
-                                parsedSubjects,
-                              );
-                              return (
-                                <span
-                                  key={`${subj.name}-${i}`}
-                                  className={`text-[11px] px-2 py-0.5 rounded border font-medium ${
-                                    flagged
-                                      ? "bg-red-50 border-red-200 text-red-800"
-                                      : "bg-emerald-50 border-emerald-200 text-emerald-800"
-                                  }`}
-                                >
-                                  {subj.name}: {subj.grade}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                    {gradeReport?.status === "failed" && gradeReport.error && (
-                      <p className="text-[11px] text-amber-700">
-                        AI Extraction Note: {gradeReport.error}
+                    {parsedSubjects.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-100">
+                        {parsedSubjects.map((subj, i) => {
+                          const flagged = isSubjectFlagged(
+                            Number(subj.grade),
+                            parsedSubjects,
+                          );
+                          return (
+                            <span
+                              key={`${subj.name}-${i}`}
+                              className={`text-[11px] px-2 py-0.5 rounded border font-medium ${
+                                flagged
+                                  ? "bg-red-50 border-red-200 text-red-800"
+                                  : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                              }`}
+                            >
+                              {subj.name}: {subj.grade}{" "}
+                              <span className="font-bold">
+                                ({flagged ? "Below Req." : "Passed"})
+                              </span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-amber-700 pt-1 border-t border-slate-100">
+                        {gradeReport?.error ||
+                          "No parsed subject grades available yet for this application."}
                       </p>
                     )}
                   </div>
