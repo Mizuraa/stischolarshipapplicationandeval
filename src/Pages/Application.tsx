@@ -52,7 +52,7 @@ function getRequiredExtraDocs(
     },
     {
       key: "entrance_result",
-      label: "Entrance Examination / Admission Result",
+      label: "Entrance Examination / Student Application Invoice",
       required: applicantType === "new",
     },
   ];
