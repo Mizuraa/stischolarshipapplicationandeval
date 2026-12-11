@@ -2,6 +2,17 @@ import { useEffect, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 
+async function isAuthorizedAdmin(userId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("admin_users")
+    .select("role")
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (error) return false;
+  return Boolean(data?.role);
+}
+
 export default function ProtectedRoute({
   children,
 }: {
@@ -11,22 +22,60 @@ export default function ProtectedRoute({
   const [isAuthenticated, setIsAuthenticated] = useState(false);
 
   useEffect(() => {
+    let active = true;
+
     async function checkAuth() {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      setIsAuthenticated(!!session);
-      setLoading(false);
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (!active) return;
+
+        if (!session?.user) {
+          setIsAuthenticated(false);
+          return;
+        }
+
+        const authorized = await isAuthorizedAdmin(session.user.id);
+        if (!authorized) {
+          await supabase.auth.signOut();
+          if (active) setIsAuthenticated(false);
+          return;
+        }
+
+        if (active) setIsAuthenticated(true);
+      } finally {
+        if (active) setLoading(false);
+      }
     }
-    checkAuth();
+
+    void checkAuth();
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      setIsAuthenticated(!!session);
+      if (!active) return;
+      if (!session?.user) {
+        setIsAuthenticated(false);
+        return;
+      }
+
+      void (async () => {
+        const authorized = await isAuthorizedAdmin(session.user.id);
+        if (!authorized) {
+          await supabase.auth.signOut();
+          if (active) setIsAuthenticated(false);
+        } else if (active) {
+          setIsAuthenticated(true);
+        }
+      })();
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   if (loading) {

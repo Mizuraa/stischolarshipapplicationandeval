@@ -1,5 +1,10 @@
-import { useState, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useCallback, useMemo, useEffect, useRef } from "react";
+import {
+  Link,
+  useNavigate,
+  useSearchParams,
+  useLocation,
+} from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import Tracker from "../Components/Tracker";
 
@@ -12,8 +17,20 @@ type ParsedSubject = {
 type GradeParseState =
   | { status: "idle" }
   | { status: "processing" }
-  | { status: "done"; subjects: ParsedSubject[]; term?: string }
+  | {
+      status: "done";
+      subjects: ParsedSubject[];
+      term?: string;
+      screeningResult?: "PASS" | "DECLINED" | "NEEDS_REVIEW";
+      screeningReason?: string;
+    }
   | { status: "failed"; message: string };
+
+type ExtraDocRequirement = {
+  key: string;
+  label: string;
+  required: boolean;
+};
 
 const ALLOWED_GRADE_MIME = [
   "image/png",
@@ -22,9 +39,89 @@ const ALLOWED_GRADE_MIME = [
   "application/pdf",
 ];
 
+const AI_PARSE_TIMEOUT_MS = 95000;
+
+function getRequiredExtraDocs(
+  selectedProgram: string,
+  applicantType: "new" | "old",
+): ExtraDocRequirement[] {
+  const docs: ExtraDocRequirement[] = [
+    {
+      key: "psa_birth_cert",
+      label: "PSA Birth Certificate Photocopy",
+      required: applicantType === "new",
+    },
+    {
+      key: "entrance_result",
+      label: "Entrance Examination / Admission Result",
+      required: applicantType === "new",
+    },
+  ];
+
+  if (
+    selectedProgram.includes("President's Honors List") ||
+    selectedProgram.includes("Alumni") ||
+    selectedProgram.includes("Sibling")
+  ) {
+    docs.push({
+      key: "supporting_certificate",
+      label:
+        selectedProgram === "Sibling Scholarship"
+          ? "Sibling Enrollment / Birth Certificate Proof"
+          : selectedProgram === "Alumni Scholarship"
+            ? "Alumni / Graduation Certificate"
+            : "Honors / Good Moral Certificate",
+      required: true,
+    });
+  }
+
+  if (selectedProgram === "GSIS Educational Assistance") {
+    docs.push({
+      key: "gsis_id_copy",
+      label: "GSIS UMID / Member ID Photocopy",
+      required: true,
+    });
+  }
+
+  if (selectedProgram === "Pag-IBIG Educational Assistance") {
+    docs.push({
+      key: "pagibig_card_copy",
+      label: "Pag-IBIG Loyalty / Loyalty Plus Card Photocopy",
+      required: true,
+    });
+  }
+
+  return docs;
+}
+
 export default function Application() {
   const navigate = useNavigate();
-  const [applicantType, setApplicantType] = useState<"new" | "old">("new");
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  const initialMode: "new" | "old" =
+    searchParams.get("mode") === "old" ||
+    (location.state as { applicantType?: string } | null)?.applicantType ===
+      "old"
+      ? "old"
+      : "new";
+
+  const [applicantType, setApplicantType] = useState<"new" | "old">(
+    initialMode,
+  );
+
+  useEffect(() => {
+    const paramMode = searchParams.get("mode");
+    const stateMode = (location.state as { applicantType?: string } | null)
+      ?.applicantType;
+    if (paramMode === "old" || stateMode === "old") {
+      setApplicantType("old");
+    } else if (paramMode === "new" || stateMode === "new") {
+      setApplicantType("new");
+    }
+  }, [searchParams, location.state]);
+
   const [academicLevel, setAcademicLevel] = useState("Tertiary");
   const [selectedProgram, setSelectedProgram] = useState(
     "Tertiary Open Scholarship",
@@ -38,6 +135,13 @@ export default function Application() {
   const [gradeParseState, setGradeParseState] = useState<GradeParseState>({
     status: "idle",
   });
+
+  // Duplicate submission guard state (DEF-009)
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{
+    studentNumber: string;
+    existingStatus: string;
+  } | null>(null);
+  const [overwriteConfirmed, setOverwriteConfirmed] = useState(false);
 
   // Scholarship history for old/returning students
   const [scholarshipHistory, setScholarshipHistory] = useState<
@@ -66,6 +170,18 @@ export default function Application() {
   });
 
   const [gradeFile, setGradeFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState<string>("");
+  const [extraFiles, setExtraFiles] = useState<Record<string, File | null>>({});
+  const [extraDocErrors, setExtraDocErrors] = useState<Record<string, string>>(
+    {},
+  );
+  const [privacyAgreed, setPrivacyAgreed] = useState(false);
+  const [privacyError, setPrivacyError] = useState("");
+
+  const requiredExtraDocs = useMemo(
+    () => getRequiredExtraDocs(selectedProgram, applicantType),
+    [selectedProgram, applicantType],
+  );
 
   // Returning student lookup via Student Number (Old Student Path)
   const handleStudentNumberBlur = async () => {
@@ -124,6 +240,14 @@ export default function Application() {
       setSelectedProgram("Tertiary Open Scholarship");
       setEnrolledProgram("BSIT");
     }
+    setExtraFiles({});
+    setExtraDocErrors({});
+  };
+
+  const handleProgramChange = (program: string) => {
+    setSelectedProgram(program);
+    setExtraFiles({});
+    setExtraDocErrors({});
   };
 
   const handleInputChange = useCallback(
@@ -133,22 +257,35 @@ export default function Application() {
       >,
     ) => {
       const { name, value } = e.target;
+      if (name === "studentNumber") {
+        setDuplicatePrompt(null);
+        setOverwriteConfirmed(false);
+      }
       setFormData((prev) => ({ ...prev, [name]: value }));
     },
     [],
   );
 
-  const handleFileValidation = (
-    e: React.ChangeEvent<HTMLInputElement>,
-    setFile: (f: File | null) => void,
+  const validateSingleFile = (
+    file: File | undefined,
+    onError: (msg: string) => void,
+    onSuccess: (validFile: File | null) => void,
+    emptyMsg: string,
+    inputEl?: HTMLInputElement,
   ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file) {
+      onSuccess(null);
+      onError(emptyMsg);
+      return;
+    }
+
     if (file.size > 5 * 1024 * 1024) {
-      alert(
-        "File size exceeds 5MB limit. Please upload a compressed document.",
-      );
-      e.target.value = "";
+      const msg =
+        "File size exceeds 5MB limit. Please upload a compressed document.";
+      onError(msg);
+      alert(msg);
+      if (inputEl) inputEl.value = "";
+      onSuccess(null);
       return;
     }
 
@@ -157,21 +294,68 @@ export default function Application() {
       extension,
     );
     if (!ALLOWED_GRADE_MIME.includes(file.type) && !allowedExtension) {
-      alert("Please upload a PNG, JPG, WEBP, or PDF grade report.");
-      e.target.value = "";
+      const msg = "Please upload a PNG, JPG, WEBP, or PDF document.";
+      onError(msg);
+      alert(msg);
+      if (inputEl) inputEl.value = "";
+      onSuccess(null);
       return;
     }
 
-    setFile(file);
+    onError("");
+    onSuccess(file);
+  };
+
+  const handleFileValidation = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    setFile: (f: File | null) => void,
+  ) => {
+    validateSingleFile(
+      e.target.files?.[0],
+      setFileError,
+      setFile,
+      "Please attach your Student Grade Report document.",
+      e.target,
+    );
+  };
+
+  const handleExtraFileChange = (
+    docKey: string,
+    label: string,
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    validateSingleFile(
+      e.target.files?.[0],
+      (msg) => setExtraDocErrors((prev) => ({ ...prev, [docKey]: msg })),
+      (validFile) =>
+        setExtraFiles((prev) => ({ ...prev, [docKey]: validFile })),
+      `Please attach ${label}.`,
+      e.target,
+    );
   };
 
   const parseGradeReport = async (studentNumber: string) => {
     setGradeParseState({ status: "processing" });
 
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
     try {
-      const { data, error } = await supabase.functions.invoke("parse-grade", {
+      const invokePromise = supabase.functions.invoke("parse-grade", {
         body: { studentNumber },
       });
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error("Grade extraction timed out.")),
+          AI_PARSE_TIMEOUT_MS,
+        );
+      });
+
+      const { data, error } = await Promise.race([
+        invokePromise,
+        timeoutPromise,
+      ]);
+      if (timeoutId) clearTimeout(timeoutId);
       if (error) throw error;
 
       const subjects: ParsedSubject[] = Array.isArray(data?.subjects)
@@ -179,65 +363,169 @@ export default function Application() {
         : [];
 
       if (!data?.ok || subjects.length === 0) {
+        await supabase
+          .from("application")
+          .update({
+            status: "Pending Checker",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("student_number", studentNumber);
+
         setGradeParseState({
           status: "failed",
           message:
-            data?.error || "No readable grades found in the uploaded file.",
+            data?.error ||
+            "No readable grades found in the uploaded file. Routed to Checker review.",
         });
         return;
       }
+
+      const screening = data?.screening;
+      const screeningResult: "PASS" | "DECLINED" =
+        screening?.passed === false ? "DECLINED" : "PASS";
+      const screeningReason =
+        typeof screening?.reason === "string"
+          ? screening.reason
+          : screeningResult === "DECLINED"
+            ? "Failed grade eligibility check."
+            : "Passed grade check; queued for Checker.";
 
       setGradeParseState({
         status: "done",
         subjects,
         term: typeof data.term === "string" ? data.term : undefined,
+        screeningResult,
+        screeningReason,
       });
     } catch (err) {
+      if (timeoutId) clearTimeout(timeoutId);
+      await supabase
+        .from("application")
+        .update({
+          status: "Pending Checker",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("student_number", studentNumber);
+
       setGradeParseState({
         status: "failed",
         message:
-          err instanceof Error ? err.message : "Grade extraction failed.",
+          err instanceof Error
+            ? `${err.message} Routed to Checker review.`
+            : "Grade extraction failed. Routed to Checker review.",
       });
     }
   };
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.studentNumber) {
+    const trimmedStudentNumber = formData.studentNumber.trim();
+    if (!trimmedStudentNumber) {
       alert("Please provide your Student Number.");
       return;
     }
 
+    if (!gradeFile) {
+      setFileError(
+        "Please attach your Student Grade Report document before submitting.",
+      );
+      return;
+    }
+
+    const nextDocErrors: Record<string, string> = {};
+    for (const doc of requiredExtraDocs) {
+      if (doc.required && !extraFiles[doc.key]) {
+        nextDocErrors[doc.key] = `Please attach ${doc.label}.`;
+      }
+    }
+    if (Object.keys(nextDocErrors).length > 0) {
+      setExtraDocErrors(nextDocErrors);
+      return;
+    }
+
+    if (!privacyAgreed) {
+      setPrivacyError(
+        "You must agree to the Data Privacy consent before submitting your application.",
+      );
+      return;
+    }
+
+    setFileError("");
+    setExtraDocErrors({});
+    setPrivacyError("");
     setLoading(true);
 
     try {
-      let gradePath = "";
+      // Guard against silently overwriting an existing application for the same Student Number (DEF-009)
+      if (!overwriteConfirmed) {
+        const { data: existingApp, error: lookupErr } = await supabase
+          .from("application")
+          .select("id, status")
+          .eq("student_number", trimmedStudentNumber)
+          .maybeSingle();
 
-      if (gradeFile) {
-        const safeStudentNumber = formData.studentNumber
-          .trim()
-          .replace(/[^a-zA-Z0-9_-]/g, "_");
-        const fileExt =
-          (gradeFile.name.split(".").pop() || "png").toLowerCase();
-        const fileName = `${safeStudentNumber}/Grades_${Date.now()}.${fileExt}`;
-        const contentType =
-          gradeFile.type ||
-          (fileExt === "pdf"
+        if (!lookupErr && existingApp) {
+          setDuplicatePrompt({
+            studentNumber: trimmedStudentNumber,
+            existingStatus: existingApp.status || "Existing Application",
+          });
+          setLoading(false);
+          return;
+        }
+      }
+
+      const safeStudentNumber = trimmedStudentNumber.replace(
+        /[^a-zA-Z0-9_-]/g,
+        "_",
+      );
+      const fileExt = (gradeFile.name.split(".").pop() || "png").toLowerCase();
+      const fileName = `${safeStudentNumber}/Grades_${Date.now()}.${fileExt}`;
+      const contentType =
+        gradeFile.type ||
+        (fileExt === "pdf"
+          ? "application/pdf"
+          : `image/${fileExt === "jpg" ? "jpeg" : fileExt}`);
+
+      const { error: uploadError } = await supabase.storage
+        .from("scholarship-docs")
+        .upload(fileName, gradeFile, {
+          upsert: false,
+          contentType,
+        });
+
+      if (uploadError) {
+        throw new Error(`Grade upload failed: ${uploadError.message}`);
+      }
+
+      const gradePath = fileName;
+      const extraDocPaths: Record<string, string> = {};
+
+      for (const doc of requiredExtraDocs) {
+        const docFile = extraFiles[doc.key];
+        if (!docFile) continue;
+
+        const docExt = (docFile.name.split(".").pop() || "png").toLowerCase();
+        const docStoragePath = `${safeStudentNumber}/${doc.key}_${Date.now()}.${docExt}`;
+        const docMime =
+          docFile.type ||
+          (docExt === "pdf"
             ? "application/pdf"
-            : `image/${fileExt === "jpg" ? "jpeg" : fileExt}`);
+            : `image/${docExt === "jpg" ? "jpeg" : docExt}`);
 
-        const { error: uploadError } = await supabase.storage
+        const { error: extraUploadError } = await supabase.storage
           .from("scholarship-docs")
-          .upload(fileName, gradeFile, {
+          .upload(docStoragePath, docFile, {
             upsert: false,
-            contentType,
+            contentType: docMime,
           });
 
-        if (uploadError) {
-          throw new Error(`Grade upload failed: ${uploadError.message}`);
+        if (extraUploadError) {
+          throw new Error(
+            `${doc.label} upload failed: ${extraUploadError.message}`,
+          );
         }
 
-        gradePath = fileName;
+        extraDocPaths[doc.key] = docStoragePath;
       }
 
       const payloadData = {
@@ -248,7 +536,14 @@ export default function Application() {
         term,
         academicYear,
         scholarshipHistory: applicantType === "old" ? scholarshipHistory : [],
-        formData: { ...formData, gradePath },
+        privacyAgreed: true,
+        privacyConsentAt: new Date().toISOString(),
+        formData: {
+          ...formData,
+          studentNumber: trimmedStudentNumber,
+          gradePath,
+          extraDocPaths,
+        },
       };
 
       // Upsert student info
@@ -256,7 +551,7 @@ export default function Application() {
         .from("student_info")
         .upsert(
           {
-            student_number: formData.studentNumber,
+            student_number: trimmedStudentNumber,
             student_name:
               `${formData.firstName} ${formData.middleName} ${formData.lastName}`
                 .replace(/\s+/g, " ")
@@ -278,7 +573,7 @@ export default function Application() {
       // Insert/Upsert application into evaluation pipeline
       const { error: appError } = await supabase.from("application").upsert(
         {
-          student_number: formData.studentNumber,
+          student_number: trimmedStudentNumber,
           status: "Pending Filter",
           form_data: payloadData,
           updated_at: new Date().toISOString(),
@@ -290,10 +585,18 @@ export default function Application() {
         throw new Error(`Application save failed: ${appError.message}`);
       }
 
+      setDuplicatePrompt(null);
+      setOverwriteConfirmed(false);
       setSubmittedSuccessfully(true);
 
       if (gradePath && import.meta.env.VITE_GRADE_PARSING !== "off") {
-        void parseGradeReport(formData.studentNumber);
+        void parseGradeReport(trimmedStudentNumber);
+      } else {
+        setGradeParseState({
+          status: "failed",
+          message:
+            "Automated grade parsing is disabled; application queued for Checker review.",
+        });
       }
     } catch (err: unknown) {
       const message =
@@ -302,6 +605,14 @@ export default function Application() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleConfirmOverwrite = () => {
+    setOverwriteConfirmed(true);
+    setDuplicatePrompt(null);
+    setTimeout(() => {
+      formRef.current?.requestSubmit();
+    }, 0);
   };
 
   if (submittedSuccessfully) {
@@ -327,8 +638,8 @@ export default function Application() {
           )}
 
           {gradeParseState.status === "done" && (
-            <div className="text-left bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs">
-              <p className="font-bold text-slate-900 mb-2">
+            <div className="text-left bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs space-y-2">
+              <p className="font-bold text-slate-900">
                 Grades extracted from your report
               </p>
               <ul className="space-y-1">
@@ -344,8 +655,19 @@ export default function Application() {
                   </li>
                 ))}
               </ul>
+              {gradeParseState.screeningReason && (
+                <p
+                  className={`font-semibold pt-1 ${
+                    gradeParseState.screeningResult === "DECLINED"
+                      ? "text-red-700"
+                      : "text-emerald-700"
+                  }`}
+                >
+                  {gradeParseState.screeningReason}
+                </p>
+              )}
               {gradeParseState.term && (
-                <p className="text-slate-500 mt-2">{gradeParseState.term}</p>
+                <p className="text-slate-500">{gradeParseState.term}</p>
               )}
             </div>
           )}
@@ -397,7 +719,11 @@ export default function Application() {
           setApplicantType={setApplicantType}
         />
 
-        <form className="space-y-6 text-xs mt-6" onSubmit={handleFormSubmit}>
+        <form
+          ref={formRef}
+          className="space-y-6 text-xs mt-6"
+          onSubmit={handleFormSubmit}
+        >
           {/* Academic Level, Term (1 or 2), & Program */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 p-4 border border-slate-300 rounded">
             <div>
@@ -455,13 +781,16 @@ export default function Application() {
               </label>
               <select
                 value={selectedProgram}
-                onChange={(e) => setSelectedProgram(e.target.value)}
+                onChange={(e) => handleProgramChange(e.target.value)}
                 className="w-full border border-slate-300 p-1.5 bg-white rounded font-medium"
               >
                 {isSHSOnly ? (
                   <>
                     <option value="SHS Open Scholarship">
                       SHS Open Scholarship (Renewal/New)
+                    </option>
+                    <option value="SHS President's Honors List">
+                      SHS President&apos;s Honors List
                     </option>
                     <option value="Sibling Scholarship">
                       Sibling Scholarship
@@ -479,7 +808,10 @@ export default function Application() {
                       Tertiary Open Scholarship (Renewal/New)
                     </option>
                     <option value="President's Honors List">
-                      President's Honors List
+                      President&apos;s Honors List
+                    </option>
+                    <option value="Alumni Scholarship">
+                      Alumni Scholarship
                     </option>
                     <option value="Sibling Scholarship">
                       Sibling Scholarship
@@ -853,23 +1185,118 @@ export default function Application() {
             </div>
           )}
 
-          {/* Section III: Document Attachment (Grade Report) */}
+          {/* Section III: Document Attachments (Grade Report + Program Requirements) */}
           <div className="border border-slate-300 rounded p-5 space-y-4">
             <h2 className="font-bold text-blue-900 uppercase text-[13px] border-b border-slate-200 pb-2">
-              III. Supporting Document Attachment (Grade Report - Max 5MB)
+              III. Supporting Document Attachments ({selectedProgram} - Max 5MB
+              each)
             </h2>
+
             <div className="border border-slate-200 p-3 rounded bg-slate-50">
               <label className="block font-semibold text-slate-700 mb-1">
-                Student Grade Report Document
+                Student Grade Report Document *
               </label>
               <input
                 type="file"
                 accept=".pdf,.png,.jpg,.jpeg"
+                required
                 onChange={(e) => handleFileValidation(e, setGradeFile)}
                 className="text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-blue-100 file:text-blue-800 cursor-pointer"
               />
+              {fileError && (
+                <p className="text-[11px] font-semibold text-red-600 mt-1.5">
+                  {fileError}
+                </p>
+              )}
             </div>
+
+            {requiredExtraDocs.map((doc) => (
+              <div
+                key={doc.key}
+                className="border border-slate-200 p-3 rounded bg-slate-50"
+              >
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {doc.label} {doc.required ? "*" : "(Optional for Returning)"}
+                </label>
+                <input
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg"
+                  required={doc.required}
+                  onChange={(e) => handleExtraFileChange(doc.key, doc.label, e)}
+                  className="text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-blue-100 file:text-blue-800 cursor-pointer"
+                />
+                {extraDocErrors[doc.key] && (
+                  <p className="text-[11px] font-semibold text-red-600 mt-1.5">
+                    {extraDocErrors[doc.key]}
+                  </p>
+                )}
+              </div>
+            ))}
           </div>
+
+          {/* Privacy Consent Checkbox */}
+          <div className="border border-slate-200 bg-slate-50 rounded p-4 space-y-1.5">
+            <label className="flex items-start gap-2.5 cursor-pointer text-slate-700 font-medium">
+              <input
+                type="checkbox"
+                required
+                checked={privacyAgreed}
+                onChange={(e) => {
+                  setPrivacyAgreed(e.target.checked);
+                  if (e.target.checked) setPrivacyError("");
+                }}
+                className="mt-0.5 cursor-pointer"
+              />
+              <span>
+                I consent to the collection, processing, and storage of my
+                personal information and uploaded documents for scholarship
+                evaluation in accordance with the{" "}
+                <Link
+                  to="/privacy"
+                  className="text-blue-700 underline font-semibold"
+                >
+                  Privacy Policy
+                </Link>
+                . *
+              </span>
+            </label>
+            {privacyError && (
+              <p className="text-[11px] font-semibold text-red-600">
+                {privacyError}
+              </p>
+            )}
+          </div>
+
+          {/* Duplicate Application Warning Banner (DEF-009) */}
+          {duplicatePrompt && (
+            <div className="border border-amber-300 bg-amber-50 rounded-lg p-4 space-y-3">
+              <p className="text-xs font-bold text-amber-900">
+                Existing Application Found for Student Number{" "}
+                {duplicatePrompt.studentNumber} (Status:{" "}
+                {duplicatePrompt.existingStatus})
+              </p>
+              <p className="text-[11px] text-amber-800">
+                Submitting again will replace your existing application record.
+                Do you want to proceed with overwriting it?
+              </p>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleConfirmOverwrite}
+                  className="bg-amber-700 hover:bg-amber-800 text-white font-bold text-[11px] px-4 py-2 rounded transition cursor-pointer"
+                >
+                  Yes, Overwrite Existing Application
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDuplicatePrompt(null)}
+                  className="border border-amber-400 text-amber-900 font-semibold text-[11px] px-4 py-2 rounded hover:bg-amber-100 transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Submit Action */}
           <div className="pt-4 flex justify-end">

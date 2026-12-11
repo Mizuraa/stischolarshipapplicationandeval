@@ -40,11 +40,12 @@ const RESPONSE_SCHEMA = {
 };
 
 const PROMPT = [
-  "Extract the grades from this Philippine college grade report.",
+  "Extract all course/subject names and numeric grades from this grade report.",
   "Return only JSON matching the provided schema.",
-  "Use the numeric grade on a 0-100 scale. Include units only when visible.",
+  "Keep the exact numeric grade shown on the report (whether on a 1.00-5.00 scale or 0-100 scale).",
+  "Include units only when visible.",
   "Do not guess or invent subjects.",
-  "If this is not a readable grade report, return {\"subjects\": []}.",
+  'If this is not a readable grade report, return {"subjects": []}.',
 ].join(" ");
 
 type ParsedSubject = {
@@ -57,6 +58,14 @@ type ParsedReport = {
   subjects: ParsedSubject[];
   term?: string;
   confidence?: number;
+};
+
+type ScreeningResult = {
+  scale: "five_point" | "hundred_point";
+  passed: boolean;
+  status: "Pending Checker" | "Declined";
+  flaggedSubjects: Array<{ name: string; grade: number }>;
+  reason: string;
 };
 
 function json(body: unknown, status = 200): Response {
@@ -105,9 +114,7 @@ function toBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunkSize = 0x8000;
   for (let index = 0; index < bytes.length; index += chunkSize) {
-    binary += String.fromCharCode(
-      ...bytes.subarray(index, index + chunkSize),
-    );
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
   }
   return btoa(binary);
 }
@@ -129,9 +136,7 @@ function validateParsed(value: unknown): ParsedReport {
     }
 
     const grade =
-      typeof subject.grade === "number"
-        ? subject.grade
-        : Number(subject.grade);
+      typeof subject.grade === "number" ? subject.grade : Number(subject.grade);
 
     if (!Number.isFinite(grade) || grade < 0 || grade > 100) continue;
 
@@ -163,13 +168,69 @@ function validateParsed(value: unknown): ParsedReport {
   };
 }
 
+function evaluateGrades(subjects: ParsedSubject[]): ScreeningResult {
+  const maxGrade = Math.max(...subjects.map((s) => s.grade));
+  const isFivePointScale = maxGrade <= 5.0;
+
+  if (isFivePointScale) {
+    const flagged = subjects
+      .filter((s) => s.grade >= 2.5)
+      .map((s) => ({ name: s.name, grade: s.grade }));
+
+    if (flagged.length > 0) {
+      return {
+        scale: "five_point",
+        passed: false,
+        status: "Declined",
+        flaggedSubjects: flagged,
+        reason: `RULE-03 failed (1.00-5.00 scale): grade >= 2.50 in ${flagged
+          .map((f) => `${f.name} (${f.grade})`)
+          .join(", ")}.`,
+      };
+    }
+
+    return {
+      scale: "five_point",
+      passed: true,
+      status: "Pending Checker",
+      flaggedSubjects: [],
+      reason:
+        "Passed RULE-03 grade check (all subjects < 2.50); queued for Checker.",
+    };
+  }
+
+  // 0-100 scale fallback (passing grade >= 75)
+  const flagged = subjects
+    .filter((s) => s.grade < 75)
+    .map((s) => ({ name: s.name, grade: s.grade }));
+
+  if (flagged.length > 0) {
+    return {
+      scale: "hundred_point",
+      passed: false,
+      status: "Declined",
+      flaggedSubjects: flagged,
+      reason: `Grade below 75 on 0-100 scale in ${flagged
+        .map((f) => `${f.name} (${f.grade})`)
+        .join(", ")}.`,
+    };
+  }
+
+  return {
+    scale: "hundred_point",
+    passed: true,
+    status: "Pending Checker",
+    flaggedSubjects: [],
+    reason: "Passed grade check (all subjects >= 75); queued for Checker.",
+  };
+}
+
 async function callGemini(
   apiKey: string,
   base64Image: string,
   mimeType: string,
 ): Promise<{ parsed: unknown; rawText: string }> {
-  const endpoint =
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 
   const payload = {
     contents: [
@@ -226,7 +287,7 @@ async function callGemini(
     if ([429, 500, 503].includes(response.status) && attempt < 2) {
       lastError = `Gemini ${response.status}: ${errorBody}`;
       await new Promise((resolve) =>
-        setTimeout(resolve, 1_000 * (attempt + 1))
+        setTimeout(resolve, 1_000 * (attempt + 1)),
       );
       continue;
     }
@@ -297,7 +358,10 @@ Deno.serve(async (request) => {
       typeof body?.studentNumber === "string" ? body.studentNumber.trim() : "";
 
     if (!studentNumber || studentNumber.length > 64) {
-      return json({ ok: false, error: "A valid studentNumber is required." }, 400);
+      return json(
+        { ok: false, error: "A valid studentNumber is required." },
+        400,
+      );
     }
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
@@ -315,7 +379,9 @@ Deno.serve(async (request) => {
 
     const geminiApiKey = await resolveGeminiKey(client);
     if (!geminiApiKey) {
-      console.error("Missing GEMINI_API_KEY in function secrets and app_settings.");
+      console.error(
+        "Missing GEMINI_API_KEY in function secrets and app_settings.",
+      );
       return json({ ok: false, error: "Server is not configured." }, 500);
     }
 
@@ -335,8 +401,17 @@ Deno.serve(async (request) => {
     const formData = (application.form_data ?? {}) as Record<string, unknown>;
     const nested = (formData.formData ?? {}) as Record<string, unknown>;
     const gradePath =
-      typeof nested.gradePath === "string" ? nested.gradePath : "";
-    const gradeUrl = typeof nested.gradeUrl === "string" ? nested.gradeUrl : "";
+      typeof nested.gradePath === "string"
+        ? nested.gradePath
+        : typeof formData.gradePath === "string"
+          ? formData.gradePath
+          : "";
+    const gradeUrl =
+      typeof nested.gradeUrl === "string"
+        ? nested.gradeUrl
+        : typeof formData.gradeUrl === "string"
+          ? formData.gradeUrl
+          : "";
     storagePath = gradePath || extractStoragePath(gradeUrl);
 
     if (!storagePath) {
@@ -344,10 +419,7 @@ Deno.serve(async (request) => {
     }
 
     const expectedPrefix = `${sanitizeStudentNumber(studentNumber)}/`;
-    if (
-      storagePath.includes("..") ||
-      !storagePath.startsWith(expectedPrefix)
-    ) {
+    if (storagePath.includes("..") || !storagePath.startsWith(expectedPrefix)) {
       return json({ ok: false, error: "Invalid grade report path." }, 400);
     }
 
@@ -367,13 +439,16 @@ Deno.serve(async (request) => {
 
     const mimeType = normalizeMime(file.type, storagePath);
     if (!ALLOWED_MIME.has(mimeType)) {
-      throw new Error("Unsupported file type. Upload a PNG, JPG, WEBP, or PDF.");
+      throw new Error(
+        "Unsupported file type. Upload a PNG, JPG, WEBP, or PDF.",
+      );
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer());
     const base64Image = toBase64(bytes);
     const extraction = await callGemini(geminiApiKey, base64Image, mimeType);
     const parsed = validateParsed(extraction.parsed);
+    const screening = evaluateGrades(parsed.subjects);
 
     await saveReport(client, {
       application_id: applicationId,
@@ -385,10 +460,20 @@ Deno.serve(async (request) => {
       error: null,
     });
 
+    await client
+      .from("application")
+      .update({
+        status: screening.status,
+        rejection_reason: screening.passed ? null : screening.reason,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", applicationId);
+
     return json({
       ok: true,
       subjects: parsed.subjects,
       term: parsed.term ?? null,
+      screening,
     });
   } catch (error) {
     const message =
@@ -406,6 +491,14 @@ Deno.serve(async (request) => {
         raw_text: null,
         error: message,
       });
+
+      await admin
+        .from("application")
+        .update({
+          status: "Pending Checker",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", applicationId);
     }
 
     return json({ ok: false, error: message }, 502);
