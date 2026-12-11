@@ -87,6 +87,7 @@ export default function AdminDashboard() {
   const [rejectionReasons, setRejectionReasons] = useState<
     Record<string, string>
   >({});
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [openingDocPath, setOpeningDocPath] = useState<string | null>(null);
 
@@ -333,6 +334,41 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleDeleteRecord = async (row: ApplicationRow) => {
+    setErrorMsg("");
+    setActionMsg("");
+    setBusyId(row.id);
+
+    try {
+      await supabase
+        .from("grade_reports")
+        .delete()
+        .eq("application_id", row.id);
+
+      const { error } = await supabase
+        .from("application")
+        .delete()
+        .eq("id", row.id);
+
+      if (error) throw error;
+
+      setApplications((prev) => prev.filter((item) => item.id !== row.id));
+      setGradeReportsByAppId((prev) => {
+        const copy = { ...prev };
+        delete copy[row.id];
+        return copy;
+      });
+      setConfirmDeleteId(null);
+      setActionMsg(`Deleted record for ${row.student_number}.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to delete record.",
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="max-w-6xl mx-auto py-8 px-6 text-slate-800 font-sans space-y-6">
       {/* Top Bar */}
@@ -530,6 +566,7 @@ export default function AdminDashboard() {
               const gradeReport = gradeReportsByAppId[row.id];
               const parsedSubjects = gradeReport?.parsed?.subjects ?? [];
               const isBusy = busyId === row.id;
+              const isConfirmingDelete = confirmDeleteId === row.id;
 
               return (
                 <div
@@ -711,6 +748,39 @@ export default function AdminDashboard() {
                       >
                         {row.archived_at ? "Restore Record" : "Archive Record"}
                       </button>
+
+                      {!isConfirmingDelete ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmDeleteId(row.id)}
+                          className="border border-red-300 text-red-700 hover:bg-red-50 font-semibold px-3 py-1.5 rounded transition cursor-pointer"
+                        >
+                          Delete Record
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1.5 bg-red-100 border border-red-300 rounded px-2.5 py-1">
+                          <span className="text-[11px] font-bold text-red-900">
+                            Confirm delete?
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteRecord(row)}
+                            className="bg-red-700 hover:bg-red-800 text-white font-bold px-2 py-0.5 rounded text-[11px] cursor-pointer"
+                          >
+                            Yes, Delete
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="bg-white border border-red-300 text-red-800 font-semibold px-2 py-0.5 rounded text-[11px] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
