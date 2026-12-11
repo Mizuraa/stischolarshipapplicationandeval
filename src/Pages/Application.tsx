@@ -6,7 +6,6 @@ import {
   useLocation,
 } from "react-router-dom";
 import { supabase } from "../lib/supabase";
-import Tracker from "../Components/Tracker";
 
 type ParsedSubject = {
   name: string;
@@ -705,7 +704,7 @@ export default function Application() {
             <span>Ticket No: ___________</span>
           </div>
           <h1 className="text-xl font-extrabold text-blue-900 tracking-wide uppercase">
-            Scholarship Application & Renewal Form (SAF)
+            Scholarship Application &amp; Renewal Form (SAF)
           </h1>
           <p className="text-[11px] text-slate-600 mt-1 italic">
             Please fill out this form completely. Select your applicant path
@@ -713,11 +712,42 @@ export default function Application() {
           </p>
         </div>
 
-        {/* Tracker component acting as the New/Old gateway cards */}
-        <Tracker
-          applicantType={applicantType}
-          setApplicantType={setApplicantType}
-        />
+        {/* Applicant Path Selector (New vs. Returning Student) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => setApplicantType("new")}
+            className={`p-3 rounded-lg border text-left transition cursor-pointer ${
+              applicantType === "new"
+                ? "border-blue-700 bg-blue-50 text-blue-900 font-bold"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <div className="text-xs font-extrabold uppercase">
+              New Applicant
+            </div>
+            <div className="text-[11px] text-slate-600 mt-0.5">
+              First-time scholarship application
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setApplicantType("old")}
+            className={`p-3 rounded-lg border text-left transition cursor-pointer ${
+              applicantType === "old"
+                ? "border-blue-700 bg-blue-50 text-blue-900 font-bold"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <div className="text-xs font-extrabold uppercase">
+              Returning / Old Student
+            </div>
+            <div className="text-[11px] text-slate-600 mt-0.5">
+              Auto-fill details &amp; view prior scholarship history
+            </div>
+          </button>
+        </div>
 
         <form
           ref={formRef}
@@ -754,7 +784,7 @@ export default function Application() {
 
             <div>
               <label className="block font-bold text-slate-700 mb-1">
-                Term & Academic Year:
+                Term &amp; Academic Year:
               </label>
               <div className="flex gap-2">
                 <select
@@ -847,7 +877,7 @@ export default function Application() {
                   Student Number *{" "}
                   {applicantType === "old" && (
                     <span className="text-blue-600 font-bold">
-                      (Type & click outside)
+                      (Type &amp; click outside)
                     </span>
                   )}
                 </label>
@@ -925,13 +955,15 @@ export default function Application() {
                         ABM / Business and Entrepreneurship
                       </option>
                       <option value="HUMSS">HUMSS / Academic Track</option>
-                      <option value="STEM">STEM (ETM & HAS)</option>
+                      <option value="STEM">STEM (ETM &amp; HAS)</option>
                       <option value="ICT-SCPT">
-                        ICT Support & Computer Programming (TVL)
+                        ICT Support &amp; Computer Programming (TVL)
                       </option>
-                      <option value="HTTO">Hospitality & Tourism (HTTO)</option>
+                      <option value="HTTO">
+                        Hospitality &amp; Tourism (HTTO)
+                      </option>
                       <option value="CADT">
-                        Creative Arts & Design Technology (CADT)
+                        Creative Arts &amp; Design Technology (CADT)
                       </option>
                     </>
                   ) : (

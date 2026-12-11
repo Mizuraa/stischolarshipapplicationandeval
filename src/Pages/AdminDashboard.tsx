@@ -25,6 +25,7 @@ type ApplicationRow = {
   student_number: string;
   status: string;
   rejection_reason?: string | null;
+  archived_at?: string | null;
   updated_at?: string | null;
   form_data?: {
     selectedProgram?: string;
@@ -75,17 +76,17 @@ export default function AdminDashboard() {
   const [actionMsg, setActionMsg] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
 
-  // Search & filter state (DEF-015)
+  // Archive view & filter state
+  const [archiveView, setArchiveView] = useState<"active" | "archived">(
+    "active",
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [programFilter, setProgramFilter] = useState("ALL");
-  const [confirmClearAll, setConfirmClearAll] = useState(false);
-  const [clearingAll, setClearingAll] = useState(false);
 
   const [rejectionReasons, setRejectionReasons] = useState<
     Record<string, string>
   >({});
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [openingDocPath, setOpeningDocPath] = useState<string | null>(null);
 
@@ -121,7 +122,7 @@ export default function AdminDashboard() {
         supabase
           .from("application")
           .select(
-            "id, student_number, status, rejection_reason, updated_at, form_data",
+            "id, student_number, status, rejection_reason, archived_at, updated_at, form_data",
           )
           .order("updated_at", { ascending: false }),
         supabase
@@ -153,19 +154,25 @@ export default function AdminDashboard() {
     void fetchApplications();
   }, [loadStaffProfile, fetchApplications]);
 
+  const scopedByArchive = useMemo(() => {
+    return applications.filter((row) =>
+      archiveView === "archived" ? Boolean(row.archived_at) : !row.archived_at,
+    );
+  }, [applications, archiveView]);
+
   const programOptions = useMemo(() => {
     const set = new Set<string>();
-    for (const row of applications) {
+    for (const row of scopedByArchive) {
       const prog = row.form_data?.selectedProgram?.trim();
       if (prog) set.add(prog);
     }
     return Array.from(set).sort();
-  }, [applications]);
+  }, [scopedByArchive]);
 
   const filteredApplications = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    return applications.filter((row) => {
+    return scopedByArchive.filter((row) => {
       if (statusFilter !== "ALL" && row.status !== statusFilter) {
         return false;
       }
@@ -193,7 +200,7 @@ export default function AdminDashboard() {
         studentNum.includes(q) || fullName.includes(q) || email.includes(q)
       );
     });
-  }, [applications, searchQuery, statusFilter, programFilter]);
+  }, [scopedByArchive, searchQuery, statusFilter, programFilter]);
 
   const handleSignOut = async () => {
     await supabase.auth.signOut();
@@ -277,72 +284,58 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleDeleteRecord = async (row: ApplicationRow) => {
+  const handleToggleArchive = async (row: ApplicationRow) => {
     setErrorMsg("");
     setActionMsg("");
     setBusyId(row.id);
 
-    try {
-      await supabase
-        .from("grade_reports")
-        .delete()
-        .eq("application_id", row.id);
+    const shouldArchive = !row.archived_at;
+    const nextArchivedAt = shouldArchive ? new Date().toISOString() : null;
+    const nextUpdatedAt = new Date().toISOString();
 
+    try {
       const { error } = await supabase
         .from("application")
-        .delete()
+        .update({
+          archived_at: nextArchivedAt,
+          updated_at: nextUpdatedAt,
+        })
         .eq("id", row.id);
 
       if (error) throw error;
 
-      setApplications((prev) => prev.filter((item) => item.id !== row.id));
-      setConfirmDeleteId(null);
-      setActionMsg(`Deleted record for ${row.student_number}.`);
+      setApplications((prev) =>
+        prev.map((item) =>
+          item.id === row.id
+            ? {
+                ...item,
+                archived_at: nextArchivedAt,
+                updated_at: nextUpdatedAt,
+              }
+            : item,
+        ),
+      );
+      setActionMsg(
+        shouldArchive
+          ? `Archived record for ${row.student_number}.`
+          : `Restored record for ${row.student_number} to active queue.`,
+      );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : "Failed to delete record.",
+        err instanceof Error
+          ? err.message
+          : shouldArchive
+            ? "Failed to archive record."
+            : "Failed to restore record.",
       );
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleClearAllRecords = async () => {
-    setErrorMsg("");
-    setActionMsg("");
-    setClearingAll(true);
-
-    try {
-      const { error: reportsErr } = await supabase
-        .from("grade_reports")
-        .delete()
-        .not("application_id", "is", null);
-      if (reportsErr) throw reportsErr;
-
-      const { error: appsErr } = await supabase
-        .from("application")
-        .delete()
-        .not("student_number", "is", null);
-      if (appsErr) throw appsErr;
-
-      setApplications([]);
-      setGradeReportsByAppId({});
-      setConfirmClearAll(false);
-      setActionMsg(
-        "All application records and grade reports have been cleared.",
-      );
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to clear records.",
-      );
-    } finally {
-      setClearingAll(false);
-    }
-  };
-
   return (
     <div className="max-w-6xl mx-auto py-8 px-6 text-slate-800 font-sans space-y-6">
-      {/* Top Bar: Active Role Display, Role Selector, Clear Records, and Sign Out */}
+      {/* Top Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-extrabold text-blue-900 uppercase tracking-wide">
@@ -373,6 +366,31 @@ export default function AdminDashboard() {
             </select>
           </label>
 
+          <div className="inline-flex rounded border border-slate-300 overflow-hidden bg-white">
+            <button
+              type="button"
+              onClick={() => setArchiveView("active")}
+              className={`px-3 py-1.5 font-semibold cursor-pointer ${
+                archiveView === "active"
+                  ? "bg-blue-700 text-white"
+                  : "text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              Active
+            </button>
+            <button
+              type="button"
+              onClick={() => setArchiveView("archived")}
+              className={`px-3 py-1.5 font-semibold cursor-pointer ${
+                archiveView === "archived"
+                  ? "bg-amber-700 text-white"
+                  : "text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              Archived
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => void fetchApplications()}
@@ -380,43 +398,6 @@ export default function AdminDashboard() {
           >
             Refresh
           </button>
-
-          {activeRole === "Admin" && applications.length > 0 && (
-            <>
-              {!confirmClearAll ? (
-                <button
-                  type="button"
-                  disabled={clearingAll}
-                  onClick={() => setConfirmClearAll(true)}
-                  className="border border-red-300 text-red-700 hover:bg-red-50 font-semibold px-3 py-1.5 rounded transition cursor-pointer"
-                >
-                  Clear All Records
-                </button>
-              ) : (
-                <div className="flex items-center gap-1.5 bg-red-100 border border-red-300 rounded px-2.5 py-1">
-                  <span className="text-[11px] font-bold text-red-900">
-                    Clear all {applications.length}?
-                  </span>
-                  <button
-                    type="button"
-                    disabled={clearingAll}
-                    onClick={() => void handleClearAllRecords()}
-                    className="bg-red-700 hover:bg-red-800 text-white font-bold px-2 py-0.5 rounded text-[11px] cursor-pointer"
-                  >
-                    {clearingAll ? "Clearing..." : "Yes, Clear All"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={clearingAll}
-                    onClick={() => setConfirmClearAll(false)}
-                    className="bg-white border border-red-300 text-red-800 font-semibold px-2 py-0.5 rounded text-[11px] cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-            </>
-          )}
 
           <button
             type="button"
@@ -495,8 +476,10 @@ export default function AdminDashboard() {
 
         <div className="flex items-center justify-between border-t border-slate-100 pt-3">
           <h2 className="text-sm font-extrabold text-slate-900 uppercase">
-            Submitted Applications ({filteredApplications.length} of{" "}
-            {applications.length})
+            {archiveView === "archived"
+              ? "Archived Applications"
+              : "Submitted Applications"}{" "}
+            ({filteredApplications.length} of {scopedByArchive.length})
           </h2>
           {(searchQuery ||
             statusFilter !== "ALL" ||
@@ -546,9 +529,7 @@ export default function AdminDashboard() {
 
               const gradeReport = gradeReportsByAppId[row.id];
               const parsedSubjects = gradeReport?.parsed?.subjects ?? [];
-
               const isBusy = busyId === row.id;
-              const isConfirmingDelete = confirmDeleteId === row.id;
 
               return (
                 <div
@@ -573,12 +554,19 @@ export default function AdminDashboard() {
                       </p>
                     </div>
 
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-100 text-blue-900">
-                      {row.status}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {row.archived_at && (
+                        <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900">
+                          Archived
+                        </span>
+                      )}
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-100 text-blue-900">
+                        {row.status}
+                      </span>
+                    </div>
                   </div>
 
-                  {/* Supporting Documents Viewer (DEF-014) */}
+                  {/* Supporting Documents Viewer */}
                   <div className="bg-white border border-slate-200 rounded p-3 space-y-2">
                     <span className="block text-[11px] font-bold text-slate-700 uppercase">
                       Uploaded Documents
@@ -715,38 +703,14 @@ export default function AdminDashboard() {
                         Decline
                       </button>
 
-                      {!isConfirmingDelete ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => setConfirmDeleteId(row.id)}
-                          className="border border-red-300 text-red-700 hover:bg-red-50 font-semibold px-3 py-1.5 rounded transition cursor-pointer"
-                        >
-                          Delete Record
-                        </button>
-                      ) : (
-                        <div className="flex items-center gap-1.5 bg-red-100 border border-red-300 rounded px-2.5 py-1">
-                          <span className="text-[11px] font-bold text-red-900">
-                            Confirm delete?
-                          </span>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleDeleteRecord(row)}
-                            className="bg-red-700 hover:bg-red-800 text-white font-bold px-2 py-0.5 rounded text-[11px] cursor-pointer"
-                          >
-                            Yes, Delete
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="bg-white border border-red-300 text-red-800 font-semibold px-2 py-0.5 rounded text-[11px] cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      )}
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleToggleArchive(row)}
+                        className="border border-amber-400 text-amber-900 hover:bg-amber-50 font-semibold px-3 py-1.5 rounded transition cursor-pointer"
+                      >
+                        {row.archived_at ? "Restore Record" : "Archive Record"}
+                      </button>
                     </div>
                   </div>
                 </div>
