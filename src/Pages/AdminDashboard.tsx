@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 
-type StaffRole = "Checker" | "Validator";
+type StaffRole = "Checker" | "Validator" | "Admin";
 
 type ParsedSubject = {
   name: string;
