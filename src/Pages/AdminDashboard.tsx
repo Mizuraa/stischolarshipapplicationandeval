@@ -149,7 +149,13 @@ export default function AdminDashboard() {
       .maybeSingle();
 
     const rawRole = (adminRow?.role ?? "").toLowerCase();
-    setActiveRole(rawRole === "validator" ? "Validator" : "Checker");
+    if (rawRole === "admin") {
+      setActiveRole("Admin");
+    } else if (rawRole === "validator") {
+      setActiveRole("Validator");
+    } else {
+      setActiveRole("Checker");
+    }
   }, []);
 
   const fetchApplications = useCallback(async () => {
@@ -778,7 +784,7 @@ export default function AdminDashboard() {
                     </div>
 
                     <div className="md:col-span-7 flex flex-wrap items-center justify-end gap-2">
-                      {activeRole === "Checker" && (
+                      {(activeRole === "Checker" || activeRole === "Admin") && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -791,7 +797,7 @@ export default function AdminDashboard() {
                         </button>
                       )}
 
-                      {activeRole === "Validator" && (
+                      {(activeRole === "Validator" || activeRole === "Admin") && (
                         <button
                           type="button"
                           disabled={isBusy}

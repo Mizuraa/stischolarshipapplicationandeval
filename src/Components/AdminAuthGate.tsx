@@ -24,7 +24,8 @@ export default function AdminAuthGate({ children }: AdminAuthProps) {
       return false;
     }
 
-    return Boolean(data?.role);
+    const role = (data?.role ?? "").trim().toLowerCase();
+    return role === "checker" || role === "validator" || role === "admin";
   };
 
   useEffect(() => {

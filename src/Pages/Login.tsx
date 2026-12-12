@@ -33,7 +33,11 @@ export default function Login() {
 
     setLoading(false);
 
-    if (adminError || !adminRecord?.role) {
+    const rawRole = (adminRecord?.role ?? "").trim().toLowerCase();
+    const isAuthorizedRole =
+      rawRole === "checker" || rawRole === "validator" || rawRole === "admin";
+
+    if (adminError || !isAuthorizedRole) {
       await supabase.auth.signOut();
       setErrorMsg("This account is not authorized for staff access.");
       return;

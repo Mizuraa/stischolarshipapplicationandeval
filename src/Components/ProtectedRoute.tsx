@@ -10,7 +10,8 @@ async function isAuthorizedAdmin(userId: string): Promise<boolean> {
     .maybeSingle();
 
   if (error) return false;
-  return Boolean(data?.role);
+  const role = (data?.role ?? "").trim().toLowerCase();
+  return role === "checker" || role === "validator" || role === "admin";
 }
 
 export default function ProtectedRoute({
